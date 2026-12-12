@@ -1,21 +1,25 @@
 #!/usr/bin/env python3
 """
-Сторож матрасика (тепловізор): Raspberry Pi + Seek Thermal CompactPRO.
+Сторож матрасика: Raspberry Pi + тепловізор Seek Thermal CompactPRO + ваги (HX711).
 
-Два типи зон:
-  * "підлога"  — тривога, коли в зоні з'являється тепле тіло;
-  * "матрасик" — тривога, коли з зони зникає тепле тіло.
-Тривога надсилається через ntfy (застосунок на телефоні батьків) з тепловим знімком.
+Датчики:
+  * тепловізор, зона "підлога"  — тривога, коли в зоні з'являється тепле тіло;
+  * тепловізор, зона "матрасик" — тривога, коли з зони зникає тепле тіло;
+  * ваги під матрацом           — тривога, коли вага дитини зникла.
+Поєднання: "any" — будь-який датчик (надійніше), "both" — обидва (менше хибних тривог).
+Тривога надсилається через ntfy (застосунок на телефоні батьків).
 Налаштування — у браузері: http://<адреса-pi>:8080
 
-Запуск:  python3 matras_thermal.py            (з камерою)
-         python3 matras_thermal.py --fake     (симуляція без камери)
+Запуск:  python3 matras_thermal.py            (з камерою і вагами)
+         python3 matras_thermal.py --fake     (симуляція без обладнання)
 """
 import argparse
+import collections
 import io
 import json
 import logging
 import os
+import statistics
 import threading
 import time
 import urllib.parse
@@ -46,6 +50,19 @@ DEFAULTS = {
     "rotate": 0,             # 0/90/180/270
     "flip": False,
     "armed": False,          # охорона вмикається сама після перезавантаження/збою живлення
+    # --- датчики і поєднання
+    "use_thermal": True,
+    "use_weight": False,
+    "fusion": "any",         # any | both
+    "fusion_window": 15.0,   # с: для "both" обидва датчики мають спрацювати в цьому вікні
+    # --- ваги
+    "hx_dout": 5,            # GPIO (BCM)
+    "hx_sck": 6,
+    "w_offset": 0.0,         # сире значення порожнього матраца (тарування)
+    "w_scale": 0.0,          # сирих одиниць на 1 кг (0 = не відкалібровано)
+    "w_tared": False,
+    "presence_kg": 8.0,      # дитина на місці, якщо вага більша за це
+    "weight_delay": 4.0,     # с без ваги до тривоги
 }
 
 PALETTE = [(0, 0, 0), (40, 0, 90), (130, 0, 150), (210, 40, 80), (250, 120, 0), (255, 200, 40), (255, 255, 230)]
@@ -106,6 +123,14 @@ def open_camera(fake, roll_at):
     return SeekPro()
 
 
+def open_scale(fake, roll_at, dout, sck):
+    if fake:
+        from hx711 import FakeHX711
+        return FakeHX711(roll_at)
+    from hx711 import HX711
+    return HX711(dout, sck)
+
+
 # ---------------------------------------------------------------- логіка
 class Watcher:
     def __init__(self, cfg_path, fake=False, roll_at=40.0):
@@ -116,18 +141,31 @@ class Watcher:
         self.lock = threading.Lock()
         self.state = "idle"           # idle | countdown | armed | paused
         self.until = 0.0
-        self.frame = None             # останній кадр 240x320 після повороту
-        self.small = None             # 120x160 для аналізу
+        self.alarms = []
+        # тепловізор
+        self.frame = None
         self.bg = self.var = None
         self.c_ref = None
         self.levels = []
         self.hit_since = {}           # індекс зони -> час початку порушення
-        self.alarms = []
+        self.th_alarm = None          # (індекс, зона), якщо зона порушена досить довго
+        self.need_bg_reset = False
         self.cam_ok = False
         self.cam_error = ""
         self.fps = 0.0
         self.noise = 0.0
         self.cam_fail_sent = False
+        # ваги
+        self.w_hist = collections.deque(maxlen=30)
+        self.w_raw = None
+        self.w_kg = None
+        self.w_ok = False
+        self.w_error = ""
+        self.w_absent_since = None
+        self.w_fail_sent = False
+        # поєднання
+        self.t_th_last = 0.0
+        self.t_w_last = 0.0
 
     # ----- налаштування
     def load(self):
@@ -149,49 +187,94 @@ class Watcher:
     def update_cfg(self, data):
         with self.lock:
             for k, v in data.items():
-                if k in DEFAULTS:
-                    self.cfg[k] = type(DEFAULTS[k])(v) if not isinstance(DEFAULTS[k], list) else v
+                if k in DEFAULTS and k not in ("w_offset", "w_scale", "w_tared"):
+                    d = DEFAULTS[k]
+                    self.cfg[k] = v if isinstance(d, list) else type(d)(v)
+            if self.cfg["fusion"] not in ("any", "both"):
+                self.cfg["fusion"] = "any"
             self.save()
             self.bg = None   # поворот/зони могли змінитись
 
     # ----- керування
+    def _reset_triggers(self):
+        self.hit_since, self.th_alarm, self.w_absent_since = {}, None, None
+        self.t_th_last = self.t_w_last = 0.0
+
     def arm(self):
         with self.lock:
             self.cfg["armed"] = True
             self.save()
             self.state = "countdown"
             self.until = time.time() + self.cfg["arm_delay"]
-            self.hit_since = {}
+            self._reset_triggers()
 
     def disarm(self):
         with self.lock:
             self.cfg["armed"] = False
             self.save()
             self.state = "idle"
-            self.hit_since = {}
+            self._reset_triggers()
 
     def pause(self, sec=120):
         with self.lock:
             self.state = "paused"
             self.until = time.time() + sec
-            self.hit_since = {}
+            self._reset_triggers()
 
-    # ----- головний цикл камери
-    def run(self):
+    def _tick_state(self, now):
+        """Відлік або пауза закінчились -> охорона (викликати під lock)."""
+        if self.state in ("countdown", "paused") and now >= self.until:
+            self.state = "armed"
+            self._reset_triggers()
+            self.need_bg_reset = True
+
+    # ----- ваги: тарування і калібрування
+    def tare(self):
+        with self.lock:
+            if len(self.w_hist) < 5:
+                return False, "Ваги ще не дали даних"
+            self.cfg["w_offset"] = float(statistics.median(list(self.w_hist)[-20:]))
+            self.cfg["w_tared"] = True
+            self.save()
+            return True, "Нуль встановлено. Тепер покладіть відомий вантаж і відкалібруйте."
+
+    def calibrate(self, kg):
+        with self.lock:
+            if not self.cfg["w_tared"]:
+                return False, "Спершу тарування з порожнім матрацом"
+            if kg <= 0.5:
+                return False, "Вкажіть вагу вантажу (більше 0,5 кг)"
+            if len(self.w_hist) < 5:
+                return False, "Ваги ще не дали даних"
+            scale = (float(statistics.median(list(self.w_hist)[-20:])) - self.cfg["w_offset"]) / kg
+            if abs(scale) < 10:
+                return False, "Показання майже не змінились. Перевірте підключення тензодатчиків."
+            self.cfg["w_scale"] = scale
+            self.save()
+            return True, f"Відкалібровано: {scale:.0f} одиниць на кг"
+
+    # ----- цикл тепловізора
+    def run_camera(self):
         cam = None
         while True:
+            if not self.cfg["use_thermal"]:
+                if cam:
+                    cam.close()
+                    cam = None
+                self.cam_ok, self.cam_error = False, "вимкнено"
+                time.sleep(1)
+                continue
             try:
                 cam = open_camera(self.fake, self.roll_at)
                 cam.open()
                 self.cam_ok, self.cam_error = True, ""
                 if self.cam_fail_sent:
-                    self.notify("Камера знову працює", photo=False)
+                    self.notify("Тепловізор знову працює")
                     self.cam_fail_sent = False
-                log.info("Камера працює")
+                log.info("Тепловізор працює")
                 t_last, n = time.time(), 0
-                while True:
-                    img = cam.read()
-                    self.process(img)
+                while self.cfg["use_thermal"]:
+                    self.process(cam.read())
                     n += 1
                     if n == 20:
                         now = time.time()
@@ -199,14 +282,15 @@ class Watcher:
                         t_last, n = now, 0
             except Exception as e:
                 self.cam_ok, self.cam_error = False, str(e)
-                log.error("Камера: %s", e)
+                log.error("Тепловізор: %s", e)
                 if cam:
                     try:
                         cam.close()
                     except Exception:
                         pass
+                    cam = None
                 if not self.cam_fail_sent and self.cfg["notify_camera_fail"] and self.state != "idle":
-                    self.notify("Увага: тепловізор не працює (" + str(e)[:80] + ")", photo=False)
+                    self.notify("Увага: тепловізор не працює (" + str(e)[:80] + ")")
                     self.cam_fail_sent = True
                 time.sleep(5)
 
@@ -224,24 +308,17 @@ class Watcher:
         small = img[: h // 2 * 2, : w // 2 * 2].reshape(h // 2, 2, w // 2, 2).mean(axis=(1, 3))
         now = time.time()
         with self.lock:
+            self._tick_state(now)
             self.frame = img
-            self.small = small
             cfg = self.cfg
-            if self.bg is None or self.bg.shape != small.shape:
-                self.bg = small.copy()
-                self.var = np.full(small.shape, 25.0, np.float32)
-                self.c_ref = None
             med = float(np.median(small))
             contrast_now = max(cfg["min_contrast"], float(np.percentile(small, 99.7)) - med)
-            if self.c_ref is None:
-                self.c_ref = contrast_now
-
-            # стан: відлік/пауза закінчились -> охорона, фон переучуємо
-            if self.state in ("countdown", "paused") and now >= self.until:
-                self.state = "armed"
+            if self.bg is None or self.bg.shape != small.shape or self.need_bg_reset:
+                if self.bg is None or self.bg.shape != small.shape:
+                    self.var = np.full(small.shape, 25.0, np.float32)
                 self.bg = small.copy()
                 self.c_ref = contrast_now
-                self.hit_since = {}
+                self.need_bg_reset = False
 
             sigma = np.sqrt(self.var)
             self.noise = float(np.median(sigma))
@@ -273,7 +350,7 @@ class Watcher:
             self.bg += d * a
             self.var = np.where(warm_new, self.var, self.var + (d * d - self.var) * 0.02)
 
-            alarm_zone = None
+            self.th_alarm = None
             if self.state == "armed":
                 for i, (z, lv) in enumerate(zip(cfg["zones"], levels)):
                     if z.get("kind", "floor") == "floor":
@@ -282,26 +359,123 @@ class Watcher:
                         bad, need = lv * 100 < cfg["mattress_min"], cfg["mattress_delay"]
                     if bad:
                         self.hit_since.setdefault(i, now)
-                        if now - self.hit_since[i] >= need:
-                            alarm_zone = (i, z)
+                        if now - self.hit_since[i] >= need and self.th_alarm is None:
+                            self.th_alarm = (i, z)
                     else:
                         self.hit_since.pop(i, None)
-            if alarm_zone:
-                self.state, self.until, self.hit_since = "paused", now + cfg["cooldown"], {}
-        if alarm_zone:
-            self.trigger(*alarm_zone)
+            fired = self._evaluate(now)
+        if fired:
+            self.trigger(fired)
+
+    # ----- цикл ваг
+    def run_scale(self):
+        hx = None
+        kg_f = None
+        while True:
+            cfg = self.cfg
+            if not cfg["use_weight"]:
+                if hx:
+                    hx.close()
+                    hx = None
+                self.w_ok, self.w_error, self.w_kg = False, "вимкнено", None
+                time.sleep(1)
+                continue
+            try:
+                hx = open_scale(self.fake, self.roll_at, int(cfg["hx_dout"]), int(cfg["hx_sck"]))
+                self.w_ok, self.w_error = True, ""
+                if self.w_fail_sent:
+                    self.notify("Ваги знову працюють")
+                    self.w_fail_sent = False
+                log.info("Ваги працюють")
+                while self.cfg["use_weight"]:
+                    raw = hx.read()
+                    now = time.time()
+                    with self.lock:
+                        self.w_raw = raw
+                        self.w_hist.append(raw)
+                        if self.cfg["w_tared"] and self.cfg["w_scale"]:
+                            kg = (raw - self.cfg["w_offset"]) / self.cfg["w_scale"]
+                            kg_f = kg if kg_f is None or abs(kg - kg_f) > 3 else kg_f + (kg - kg_f) * 0.3
+                            self.w_kg = kg_f
+                            # повільна корекція дрейфу нуля, поки матрац порожній
+                            if abs(kg_f) < 1.0:
+                                self.cfg["w_offset"] += (raw - self.cfg["w_offset"]) * 0.002
+                        else:
+                            self.w_kg = None
+                        self._tick_state(now)
+                        fired = self._evaluate(now)
+                    if fired:
+                        self.trigger(fired)
+            except Exception as e:
+                self.w_ok, self.w_error = False, str(e)
+                log.error("Ваги: %s", e)
+                if hx:
+                    try:
+                        hx.close()
+                    except Exception:
+                        pass
+                    hx = None
+                if not self.w_fail_sent and self.cfg["notify_camera_fail"] and self.state != "idle":
+                    self.notify("Увага: ваги не працюють (" + str(e)[:80] + ")")
+                    self.w_fail_sent = True
+                time.sleep(5)
+
+    # ----- поєднання датчиків (викликати під lock)
+    def sensors(self):
+        th = self.cfg["use_thermal"] and self.cam_ok and bool(self.cfg["zones"])
+        w = self.cfg["use_weight"] and self.w_ok and self.cfg["w_tared"] and bool(self.cfg["w_scale"])
+        mode = self.cfg["fusion"] if th and w else "any"
+        return th, w, mode
+
+    def _evaluate(self, now):
+        if self.state != "armed":
+            return None
+        th_ok, w_ok, mode = self.sensors()
+        th = self.th_alarm if th_ok else None
+        w_alarm = False
+        if w_ok and self.w_kg is not None:
+            if self.w_kg < self.cfg["presence_kg"]:
+                if self.w_absent_since is None:
+                    self.w_absent_since = now
+                w_alarm = now - self.w_absent_since >= self.cfg["weight_delay"]
+            else:
+                self.w_absent_since = None
+        if th:
+            self.t_th_last = now
+        if w_alarm:
+            self.t_w_last = now
+        if mode == "any":
+            fire = bool(th) or w_alarm
+        else:
+            win = self.cfg["fusion_window"]
+            fire = now - self.t_th_last <= win and now - self.t_w_last <= win
+        if not fire:
+            return None
+        reasons = []
+        if th or (mode == "both" and now - self.t_th_last <= self.cfg["fusion_window"]):
+            i, z = th if th else (None, None)
+            if z is not None:
+                reasons.append(("тепловізор: тепле тіло на підлозі" if z.get("kind", "floor") == "floor"
+                                else "тепловізор: дитини немає на матрасику") + f" (зона {i + 1})")
+            else:
+                reasons.append("тепловізор")
+        if w_alarm or (mode == "both" and now - self.t_w_last <= self.cfg["fusion_window"]):
+            reasons.append(f"ваги: на матрасику {max(self.w_kg or 0, 0):.1f} кг")
+        self.state, self.until = "paused", now + self.cfg["cooldown"]
+        self._reset_triggers()
+        return {"reasons": reasons, "photo": th_ok}
 
     # ----- тривога
-    def trigger(self, idx, zone):
+    def trigger(self, fired):
         t = datetime.now().strftime("%H:%M:%S")
-        what = "Тепле тіло в зоні підлоги" if zone.get("kind", "floor") == "floor" else "Дитини немає на матрасику"
-        msg = f"Дитина скотилася з матрасика! {what} (зона {idx + 1}), {t}"
+        what = "; ".join(fired["reasons"])
+        msg = f"Дитина скотилася з матрасика! {what}. {t}"
         log.warning(msg)
-        entry = {"time": t, "zone": idx + 1, "what": what, "sent": None}
+        entry = {"time": t, "what": what, "sent": None}
         with self.lock:
             self.alarms.insert(0, entry)
             del self.alarms[50:]
-        self.notify(msg, photo=self.cfg["photo"], entry=entry)
+        self.notify(msg, photo=self.cfg["photo"] and fired["photo"], entry=entry)
 
     def notify(self, msg, photo=False, entry=None):
         topic = self.cfg["topic"].strip()
@@ -328,7 +502,6 @@ class Watcher:
                 log.error("ntfy: %s", e)
             if entry is not None:
                 entry["sent"] = ok
-            return ok
 
         threading.Thread(target=send, daemon=True).start()
 
@@ -337,7 +510,6 @@ class Watcher:
         with self.lock:
             f = None if self.frame is None else self.frame.copy()
             zs = list(self.cfg["zones"])
-            lv = list(self.levels)
         if f is None:
             f = np.zeros((240, 320), np.float32)
         lo, hi = np.percentile(f, 1), np.percentile(f, 99.7)
@@ -358,6 +530,7 @@ class Watcher:
 
     def status(self):
         with self.lock:
+            th_ok, w_ok, mode = self.sensors()
             return {
                 "state": self.state,
                 "left": max(0, round(self.until - time.time())),
@@ -369,6 +542,12 @@ class Watcher:
                 "fps": round(self.fps, 1),
                 "contrast": round(self.c_ref or 0, 1),
                 "noise": round(self.noise, 1),
+                "weight": {
+                    "ok": self.w_ok, "error": self.w_error, "raw": self.w_raw,
+                    "kg": None if self.w_kg is None else round(self.w_kg, 2),
+                    "absent_for": round(time.time() - self.w_absent_since, 1) if self.w_absent_since else 0,
+                },
+                "active": {"thermal": th_ok, "weight": w_ok, "mode": mode},
                 "fake": self.fake,
             }
 
@@ -389,6 +568,12 @@ def make_handler(w: Watcher):
             self.end_headers()
             self.wfile.write(body)
 
+        def ok(self, extra=None):
+            s = w.status()
+            if extra:
+                s.update(extra)
+            self.send(200, json.dumps(s, ensure_ascii=False).encode(), "application/json")
+
         def do_GET(self):
             p = self.path.split("?")[0]
             if p == "/":
@@ -397,7 +582,7 @@ def make_handler(w: Watcher):
             elif p == "/frame.jpg":
                 self.send(200, w.jpeg(), "image/jpeg")
             elif p == "/api/state":
-                self.send(200, json.dumps(w.status(), ensure_ascii=False).encode(), "application/json")
+                self.ok()
             else:
                 self.send(404, b"not found", "text/plain")
 
@@ -417,27 +602,38 @@ def make_handler(w: Watcher):
             elif p == "/api/pause":
                 w.pause(int(data.get("sec", 120)))
             elif p == "/api/test":
-                w.notify("Тест: сповіщення від тепловізора працюють", photo=w.cfg["photo"])
+                w.notify("Тест: сповіщення працюють", photo=w.cfg["photo"] and w.cam_ok)
+            elif p == "/api/tare":
+                good, msg = w.tare()
+                return self.ok({"message": msg, "message_ok": good})
+            elif p == "/api/calibrate":
+                try:
+                    kg = float(data.get("kg", 0))
+                except (TypeError, ValueError):
+                    kg = 0
+                good, msg = w.calibrate(kg)
+                return self.ok({"message": msg, "message_ok": good})
             else:
                 return self.send(404, b"not found", "text/plain")
-            self.send(200, json.dumps(w.status(), ensure_ascii=False).encode(), "application/json")
+            self.ok()
 
     return H
 
 
 def main():
-    ap = argparse.ArgumentParser(description="Сторож матрасика: тепловізор Seek CompactPRO")
+    ap = argparse.ArgumentParser(description="Сторож матрасика: тепловізор Seek CompactPRO і ваги HX711")
     ap.add_argument("--config", default=os.environ.get("MATRAS_CONFIG", os.path.expanduser("~/.config/matras-thermal.json")))
     ap.add_argument("--port", type=int, default=8080)
     ap.add_argument("--host", default="0.0.0.0")
-    ap.add_argument("--fake", action="store_true", help="симуляція без камери")
+    ap.add_argument("--fake", action="store_true", help="симуляція без обладнання")
     ap.add_argument("--fake-roll", type=float, default=40, help="через скільки секунд симульована дитина скотиться")
     a = ap.parse_args()
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
 
     w = Watcher(a.config, fake=a.fake, roll_at=a.fake_roll)
-    threading.Thread(target=w.run, daemon=True).start()
-    if w.cfg["armed"] and w.cfg["zones"]:
+    threading.Thread(target=w.run_camera, daemon=True).start()
+    threading.Thread(target=w.run_scale, daemon=True).start()
+    if w.cfg["armed"]:
         log.info("Охорона була увімкнена до перезапуску — вмикаю знову")
         w.arm()
     srv = ThreadingHTTPServer((a.host, a.port), make_handler(w))

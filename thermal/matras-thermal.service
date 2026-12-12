@@ -1,5 +1,5 @@
 [Unit]
-Description=Сторож матрасика (тепловізор Seek CompactPRO)
+Description=Сторож матрасика (тепловізор Seek CompactPRO + ваги HX711)
 After=network-online.target
 Wants=network-online.target
 
@@ -7,7 +7,7 @@ Wants=network-online.target
 ExecStart=/usr/bin/python3 /opt/matras-thermal/matras_thermal.py --port 8080
 Environment=MATRAS_CONFIG=/var/lib/matras-thermal/config.json
 DynamicUser=yes
-SupplementaryGroups=plugdev
+SupplementaryGroups=plugdev gpio
 StateDirectory=matras-thermal
 Restart=always
 RestartSec=5

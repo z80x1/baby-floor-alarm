@@ -3,9 +3,10 @@
 set -e
 cd "$(dirname "$0")"
 apt-get update
-apt-get install -y python3-numpy python3-pil python3-usb
+apt-get install -y python3-numpy python3-pil python3-usb python3-lgpio
+getent group gpio >/dev/null || groupadd -r gpio   # служба очікує групу gpio
 install -d /opt/matras-thermal
-install -m 644 seekpro.py matras_thermal.py web.html /opt/matras-thermal/
+install -m 644 seekpro.py hx711.py matras_thermal.py web.html /opt/matras-thermal/
 install -m 644 99-seekthermal.rules /etc/udev/rules.d/
 udevadm control --reload-rules && udevadm trigger
 install -m 644 matras-thermal.service /etc/systemd/system/

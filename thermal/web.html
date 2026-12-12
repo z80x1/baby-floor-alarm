@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#101820">
-<title>Сторож матрасика — тепловізор</title>
+<title>Сторож матрасика</title>
 <style>
 :root{--bg:#101820;--panel:#1a2530;--ink:#e8eef3;--mute:#93a4b3;--acc:#ffb547;--ok:#4cd08a;--blue:#50c8ff}
 *{box-sizing:border-box}
@@ -35,12 +35,16 @@ small,.mute{color:var(--mute)}
 #zones li{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #2c3c4c}
 #zones li span{flex:1}
 .dot{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+#wbig{font-size:40px;font-weight:700;line-height:1.1;margin:4px 0}
+#wmsg{min-height:1.4em;font-weight:600}
+#wmsg.ok{color:var(--ok)}#wmsg.bad{color:#ffb3b3}
+.inl{display:flex;gap:8px;align-items:center}.inl input{flex:1}
 #log{margin:0;padding-left:20px;font-size:14px;color:var(--mute)}
 </style>
 </head>
 <body>
 <main>
-  <h1>Сторож матрасика — тепловізор</h1>
+  <h1>Сторож матрасика</h1>
   <div id="stage"><img id="img" alt="Теплове зображення"><canvas id="ov"></canvas></div>
   <div id="status">З'єднання…</div>
   <div id="meta"></div>
@@ -51,7 +55,39 @@ small,.mute{color:var(--mute)}
   </div>
 
   <fieldset>
-    <legend>Зони</legend>
+    <legend>Датчики</legend>
+    <label><input type="checkbox" id="use_thermal"> Тепловізор</label>
+    <label><input type="checkbox" id="use_weight"> Ваги під матрацом (HX711)</label>
+    <label>Коли надсилати тривогу, якщо працюють обидва
+      <select id="fusion">
+        <option value="any">Будь-який датчик (надійніше)</option>
+        <option value="both">Обидва датчики (менше хибних)</option>
+      </select></label>
+    <label>Для «обидва»: датчики мають спрацювати в межах <b data-v="fusion_window"></b> с
+      <input type="range" id="fusion_window" min="5" max="60" step="5"></label>
+    <small>Якщо один датчик зламався або не налаштований, тривогу подає той, що працює.</small>
+  </fieldset>
+
+  <fieldset id="wbox">
+    <legend>Ваги</legend>
+    <div id="wbig">—</div>
+    <div id="winfo" class="mute"></div>
+    <ol>
+      <li>Приберіть з матраца все. Натисніть «Тарувати».</li>
+      <li>Покладіть на середину відомий вантаж (людина, яку ви зважили, або пляшки з водою: 1 л = 1 кг), впишіть вагу, натисніть «Калібрувати».</li>
+      <li>Приберіть вантаж. Ваги мають показати близько 0 кг.</li>
+    </ol>
+    <div class="row"><button id="bTare">Тарувати (матрац порожній)</button></div>
+    <div class="inl"><input type="text" id="calKg" inputmode="decimal" placeholder="Вага вантажу, кг"><button id="bCal" class="small">Калібрувати</button></div>
+    <div id="wmsg"></div>
+    <label>Дитина на місці, якщо вага більша за <b data-v="presence_kg"></b> кг
+      <input type="range" id="presence_kg" min="2" max="30" step="0.5"></label>
+    <label>Тривога, якщо ваги немає <b data-v="weight_delay"></b> с
+      <input type="range" id="weight_delay" min="1" max="30" step="1"></label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Зони тепловізора</legend>
     <div class="row">
       <button id="bFloor"><span class="dot" style="background:#fff"></span>Зона «підлога»</button>
       <button id="bMat"><span class="dot" style="background:var(--blue)"></span>Зона «матрасик»</button>
@@ -66,7 +102,7 @@ small,.mute{color:var(--mute)}
     <label>Назва каналу <input type="text" id="topic" autocomplete="off" spellcheck="false" placeholder="напр. matras-7f3k9q2x"></label>
     <label>Сервер <input type="text" id="ntfy_server" autocomplete="off" spellcheck="false"></label>
     <label><input type="checkbox" id="photo"> Додавати тепловий знімок</label>
-    <label><input type="checkbox" id="notify_camera_fail"> Повідомляти, якщо камера перестала працювати</label>
+    <label><input type="checkbox" id="notify_camera_fail"> Повідомляти, якщо тепловізор або ваги перестали працювати</label>
     <div class="row"><button id="bGen">Згенерувати назву</button><button id="bTest">Надіслати тест</button></div>
   </fieldset>
 
@@ -115,8 +151,8 @@ const save = patch => api('/api/settings', patch).then(apply);
 const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
 
 // ---------- налаштування: значення з сервера у форму ----------
-const ranges = ['sens', 'delay', 'mattress_min', 'mattress_delay', 'warm_frac', 'min_contrast', 'arm_delay', 'cooldown'];
-const checks = ['photo', 'notify_camera_fail', 'flip'];
+const ranges = ['fusion_window', 'presence_kg', 'weight_delay', 'sens', 'delay', 'mattress_min', 'mattress_delay', 'warm_frac', 'min_contrast', 'arm_delay', 'cooldown'];
+const checks = ['photo', 'notify_camera_fail', 'flip', 'use_thermal', 'use_weight'];
 ranges.forEach(k => {
   $(k).addEventListener('input', () => { editing = true; document.querySelector('[data-v=' + k + ']').textContent = $(k).value; });
   $(k).addEventListener('change', () => { editing = false; save({[k]: parseFloat($(k).value)}); });
@@ -127,6 +163,7 @@ checks.forEach(k => $(k).addEventListener('change', () => save({[k]: $(k).checke
   $(k).addEventListener('change', () => { editing = false; save({[k]: $(k).value.trim()}); });
 });
 $('rotate').addEventListener('change', () => save({rotate: parseInt($('rotate').value)}));
+$('fusion').addEventListener('change', () => save({fusion: $('fusion').value}));
 
 function fillForm(c) {
   if (editing) return;
@@ -135,6 +172,7 @@ function fillForm(c) {
   if (document.activeElement !== $('topic')) $('topic').value = c.topic;
   if (document.activeElement !== $('ntfy_server')) $('ntfy_server').value = c.ntfy_server;
   $('rotate').value = String(c.rotate);
+  $('fusion').value = c.fusion;
 }
 
 // ---------- стан ----------
@@ -142,14 +180,26 @@ function apply(s) {
   st = s;
   const c = s.cfg, act = s.state !== 'idle';
   let txt, cls = '';
-  if (!s.cam_ok) { txt = 'Камера не працює: ' + (s.cam_error || 'підключення…'); cls = 'bad'; }
-  else if (s.state === 'idle') txt = c.zones.length ? 'Охорону вимкнено' : 'Намалюйте зону на зображенні';
+  const A = s.active, wk = s.weight;
+  if (c.use_thermal && !s.cam_ok) { txt = 'Тепловізор не працює: ' + (s.cam_error || 'підключення…'); cls = 'bad'; }
+  else if (c.use_weight && !wk.ok) { txt = 'Ваги не працюють: ' + (wk.error || 'підключення…'); cls = 'bad'; }
+  else if (!A.thermal && !A.weight) txt = 'Жоден датчик не готовий: намалюйте зону або відкалібруйте ваги';
+  else if (s.state === 'idle') txt = 'Охорону вимкнено';
   else if (s.state === 'countdown') { txt = 'Охорона почнеться через ' + s.left + ' с'; cls = 'wait'; }
   else if (s.state === 'paused') { txt = 'Пауза, охорона відновиться через ' + s.left + ' с'; cls = 'wait'; }
   else { txt = 'Охорона увімкнена'; cls = 'armed'; }
   if (act && !c.topic) { txt += '. Канал ntfy не задано!'; cls = 'bad'; }
   $('status').textContent = txt; $('status').className = cls;
-  $('meta').textContent = (s.fake ? 'Симуляція. ' : '') + s.fps + ' кадр/с · контраст тіла ' + s.contrast + ' · шум ' + s.noise;
+  $('meta').textContent = (s.fake ? 'Симуляція. ' : '') + 'Працюють: ' +
+    ([A.thermal && 'тепловізор', A.weight && 'ваги'].filter(Boolean).join(' + ') || 'нічого') +
+    (A.thermal && A.weight ? (A.mode === 'both' ? ' (тривога від обох)' : ' (тривога від будь-якого)') : '') +
+    (s.cam_ok ? ' · ' + s.fps + ' кадр/с · контраст тіла ' + s.contrast + ' · шум ' + s.noise : '');
+  $('stage').style.display = c.use_thermal ? '' : 'none';
+  $('wbox').style.display = c.use_weight ? '' : 'none';
+  $('wbig').textContent = wk.kg === null ? (wk.ok ? 'не відкалібровано' : '—') : wk.kg.toFixed(1) + ' кг';
+  $('winfo').textContent = wk.ok ? 'Сире значення: ' + wk.raw + (c.w_tared ? '' : ' · ще не таровано') +
+    (wk.kg !== null ? (wk.kg >= c.presence_kg ? ' · дитина на місці' : ' · дитини немає' + (wk.absent_for ? ' ' + wk.absent_for + ' с' : '')) : '') : '';
+  if (s.message) { $('wmsg').textContent = s.message; $('wmsg').className = s.message_ok ? 'ok' : 'bad'; }
   $('bArm').textContent = act ? 'Зупинити охорону' : 'Почати охорону';
   $('bArm').classList.toggle('primary', !act);
   $('bPause').disabled = !act;
@@ -158,7 +208,7 @@ function apply(s) {
     '<li><span><span class="dot" style="background:' + (z.kind === 'mattress' ? 'var(--blue)' : '#fff') + '"></span>Зона ' + (i + 1) + ': ' +
     (z.kind === 'mattress' ? 'матрасик' : 'підлога') + ', зараз ' + esc(s.levels[i] ?? 0) + '% тепла</span>' +
     '<button class="small" data-del="' + i + '">Видалити</button></li>').join('') || '<li class="mute">Зон ще немає</li>';
-  $('log').innerHTML = s.alarms.map(a => '<li>' + esc(a.time) + ' — ' + esc(a.what) + ' (зона ' + esc(a.zone) + ')' +
+  $('log').innerHTML = s.alarms.map(a => '<li>' + esc(a.time) + ' — ' + esc(a.what) +
     (a.sent === false ? ' — сповіщення НЕ надіслано' : '') + '</li>').join('') || '<li>Поки порожньо</li>';
   fillForm(c);
   draw();
@@ -206,9 +256,11 @@ $('bMat').addEventListener('click', () => setKind(drawKind === 'mattress' ? null
 
 // ---------- кнопки ----------
 $('bArm').addEventListener('click', () => {
-  if (st.state === 'idle' && !st.cfg.zones.length) { $('status').textContent = 'Спершу намалюйте хоча б одну зону'; return; }
+  if (st.state === 'idle' && !st.active.thermal && !st.active.weight) { $('status').textContent = 'Спершу намалюйте зону або відкалібруйте ваги'; return; }
   api(st.state === 'idle' ? '/api/arm' : '/api/disarm', {}).then(apply);
 });
+$('bTare').addEventListener('click', () => api('/api/tare', {}).then(apply));
+$('bCal').addEventListener('click', () => api('/api/calibrate', {kg: parseFloat($('calKg').value.replace(',', '.'))}).then(apply));
 $('bPause').addEventListener('click', () => api('/api/pause', {sec: 120}).then(apply));
 $('bGen').addEventListener('click', () => {
   const a = 'abcdefghijkmnpqrstuvwxyz23456789', r = new Uint32Array(12); crypto.getRandomValues(r);
@@ -219,7 +271,7 @@ $('bTest').addEventListener('click', () => api('/api/test', {}).then(s => { appl
 // ---------- оновлення ----------
 const poll = () => api('/api/state').then(s => { if (!dragStart) apply(s); }).catch(() => { $('status').textContent = 'Немає зв\'язку з Raspberry Pi'; $('status').className = 'bad'; });
 let loading = false;
-const refreshImg = () => { if (loading) return; loading = true; const n = new Image(); n.onload = () => { img.src = n.src; loading = false; }; n.onerror = () => loading = false; n.src = '/frame.jpg?t=' + Date.now(); };
+const refreshImg = () => { if (loading || (st && !st.cfg.use_thermal)) return; loading = true; const n = new Image(); n.onload = () => { img.src = n.src; loading = false; }; n.onerror = () => loading = false; n.src = '/frame.jpg?t=' + Date.now(); };
 poll(); refreshImg();
 setInterval(poll, 1000); setInterval(refreshImg, 300);
 window.addEventListener('resize', draw);
