@@ -1,0 +1,2 @@
+# Seek Thermal CompactPRO: доступ до USB без root для групи plugdev
+SUBSYSTEM=="usb", ATTRS{idVendor}=="289d", ATTRS{idProduct}=="0011", MODE="0660", GROUP="plugdev"

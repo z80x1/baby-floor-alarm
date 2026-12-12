@@ -1,0 +1,16 @@
+[Unit]
+Description=Сторож матрасика (тепловізор Seek CompactPRO)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+ExecStart=/usr/bin/python3 /opt/matras-thermal/matras_thermal.py --port 8080
+Environment=MATRAS_CONFIG=/var/lib/matras-thermal/config.json
+DynamicUser=yes
+SupplementaryGroups=plugdev
+StateDirectory=matras-thermal
+Restart=always
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

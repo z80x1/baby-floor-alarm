@@ -1,0 +1,229 @@
+<!DOCTYPE html>
+<html lang="uk">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#101820">
+<title>Сторож матрасика — тепловізор</title>
+<style>
+:root{--bg:#101820;--panel:#1a2530;--ink:#e8eef3;--mute:#93a4b3;--acc:#ffb547;--ok:#4cd08a;--blue:#50c8ff}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+main{max-width:720px;margin:0 auto;padding:12px}
+h1{font-size:22px;margin:4px 0 10px}
+#stage{position:relative;width:100%;aspect-ratio:4/3;background:#000;border-radius:10px;overflow:hidden;touch-action:none}
+#stage img,#stage canvas{position:absolute;inset:0;width:100%;height:100%}
+#status{margin:10px 0 4px;padding:10px 12px;border-radius:8px;background:var(--panel);font-weight:600}
+#status.armed{background:#14361f;color:var(--ok)}
+#status.wait{background:#3a2c10;color:var(--acc)}
+#status.bad{background:#4a1515;color:#ffb3b3}
+#meta{font-size:14px;color:var(--mute);margin-bottom:8px}
+.row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
+button{flex:1 1 140px;min-height:48px;border:0;border-radius:8px;background:#2c3c4c;color:var(--ink);font:inherit;font-weight:600;padding:8px 12px}
+button.primary{background:var(--acc);color:#1b1300}
+button.on{outline:3px solid var(--acc)}
+button.small{flex:none;min-height:40px;padding:4px 12px}
+button:disabled{opacity:.45}
+button:focus-visible,input:focus-visible,select:focus-visible{outline:3px solid #8fd3ff;outline-offset:2px}
+fieldset{border:1px solid #2c3c4c;border-radius:8px;margin:12px 0;padding:8px 12px}
+legend{color:var(--mute);padding:0 4px}
+label{display:block;margin:10px 0}
+input[type=range]{width:100%;height:32px}
+input[type=text],select{width:100%;font:inherit;font-size:16px;padding:10px;border-radius:8px;border:1px solid #2c3c4c;background:#0b1117;color:var(--ink)}
+small,.mute{color:var(--mute)}
+#zones{list-style:none;padding:0;margin:0}
+#zones li{display:flex;align-items:center;gap:8px;padding:6px 0;border-bottom:1px solid #2c3c4c}
+#zones li span{flex:1}
+.dot{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;vertical-align:-1px}
+#log{margin:0;padding-left:20px;font-size:14px;color:var(--mute)}
+</style>
+</head>
+<body>
+<main>
+  <h1>Сторож матрасика — тепловізор</h1>
+  <div id="stage"><img id="img" alt="Теплове зображення"><canvas id="ov"></canvas></div>
+  <div id="status">З'єднання…</div>
+  <div id="meta"></div>
+
+  <div class="row">
+    <button id="bArm" class="primary">Почати охорону</button>
+    <button id="bPause">Пауза 2 хв</button>
+  </div>
+
+  <fieldset>
+    <legend>Зони</legend>
+    <div class="row">
+      <button id="bFloor"><span class="dot" style="background:#fff"></span>Зона «підлога»</button>
+      <button id="bMat"><span class="dot" style="background:var(--blue)"></span>Зона «матрасик»</button>
+    </div>
+    <small><b>Підлога</b>: тривога, коли там з'являється тепле тіло. Малюйте поруч із матрасиком.<br>
+    <b>Матрасик</b>: тривога, коли дитини там немає довше заданого часу. Допомагає, якщо дитина скотилась за межі кадру.</small>
+    <ul id="zones"></ul>
+  </fieldset>
+
+  <fieldset>
+    <legend>Сповіщення ntfy</legend>
+    <label>Назва каналу <input type="text" id="topic" autocomplete="off" spellcheck="false" placeholder="напр. matras-7f3k9q2x"></label>
+    <label>Сервер <input type="text" id="ntfy_server" autocomplete="off" spellcheck="false"></label>
+    <label><input type="checkbox" id="photo"> Додавати тепловий знімок</label>
+    <label><input type="checkbox" id="notify_camera_fail"> Повідомляти, якщо камера перестала працювати</label>
+    <div class="row"><button id="bGen">Згенерувати назву</button><button id="bTest">Надіслати тест</button></div>
+  </fieldset>
+
+  <fieldset>
+    <legend>Чутливість</legend>
+    <label>Підлога: тривога, якщо стало теплим <b data-v="sens"></b>% зони
+      <input type="range" id="sens" min="2" max="40" step="1"></label>
+    <label>Підлога: скільки секунд до тривоги <b data-v="delay"></b>
+      <input type="range" id="delay" min="0.5" max="10" step="0.5"></label>
+    <label>Матрасик: тривога, якщо тепла менше <b data-v="mattress_min"></b>% зони
+      <input type="range" id="mattress_min" min="1" max="30" step="1"></label>
+    <label>Матрасик: скільки секунд до тривоги <b data-v="mattress_delay"></b>
+      <input type="range" id="mattress_delay" min="2" max="60" step="1"></label>
+    <label>Наскільки тепле вважати тілом: <b data-v="warm_frac"></b> від контрасту «дитина − фон»
+      <input type="range" id="warm_frac" min="0.15" max="0.7" step="0.05"></label>
+    <label>Мінімальний контраст (сирі одиниці камери): <b data-v="min_contrast"></b>
+      <input type="range" id="min_contrast" min="10" max="300" step="5"></label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Інше</legend>
+    <label>Відлік перед стартом охорони: <b data-v="arm_delay"></b> с
+      <input type="range" id="arm_delay" min="0" max="120" step="5"></label>
+    <label>Пауза після тривоги: <b data-v="cooldown"></b> с
+      <input type="range" id="cooldown" min="30" max="600" step="30"></label>
+    <label>Поворот зображення
+      <select id="rotate"><option value="0">0°</option><option value="90">90°</option><option value="180">180°</option><option value="270">270°</option></select></label>
+    <label><input type="checkbox" id="flip"> Дзеркально</label>
+  </fieldset>
+
+  <fieldset>
+    <legend>Журнал тривог</legend>
+    <ol id="log"></ol>
+  </fieldset>
+  <p class="mute"><small>Це помічник, а не сертифікований пристрій безпеки.</small></p>
+</main>
+
+<script>
+{
+const $ = id => document.getElementById(id);
+const img = $('img'), ov = $('ov'), ctx = ov.getContext('2d');
+let st = null, drawKind = null, dragStart = null, dragRect = null, editing = false;
+
+const api = (path, body) => fetch(path, {method: body === undefined ? 'GET' : 'POST', headers: {'Content-Type': 'application/json'}, body: body === undefined ? undefined : JSON.stringify(body)}).then(r => r.json());
+const save = patch => api('/api/settings', patch).then(apply);
+const esc = s => String(s).replace(/[&<>"']/g, c => ({'&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;'}[c]));
+
+// ---------- налаштування: значення з сервера у форму ----------
+const ranges = ['sens', 'delay', 'mattress_min', 'mattress_delay', 'warm_frac', 'min_contrast', 'arm_delay', 'cooldown'];
+const checks = ['photo', 'notify_camera_fail', 'flip'];
+ranges.forEach(k => {
+  $(k).addEventListener('input', () => { editing = true; document.querySelector('[data-v=' + k + ']').textContent = $(k).value; });
+  $(k).addEventListener('change', () => { editing = false; save({[k]: parseFloat($(k).value)}); });
+});
+checks.forEach(k => $(k).addEventListener('change', () => save({[k]: $(k).checked})));
+['topic', 'ntfy_server'].forEach(k => {
+  $(k).addEventListener('focus', () => editing = true);
+  $(k).addEventListener('change', () => { editing = false; save({[k]: $(k).value.trim()}); });
+});
+$('rotate').addEventListener('change', () => save({rotate: parseInt($('rotate').value)}));
+
+function fillForm(c) {
+  if (editing) return;
+  ranges.forEach(k => { $(k).value = c[k]; document.querySelector('[data-v=' + k + ']').textContent = c[k]; });
+  checks.forEach(k => $(k).checked = !!c[k]);
+  if (document.activeElement !== $('topic')) $('topic').value = c.topic;
+  if (document.activeElement !== $('ntfy_server')) $('ntfy_server').value = c.ntfy_server;
+  $('rotate').value = String(c.rotate);
+}
+
+// ---------- стан ----------
+function apply(s) {
+  st = s;
+  const c = s.cfg, act = s.state !== 'idle';
+  let txt, cls = '';
+  if (!s.cam_ok) { txt = 'Камера не працює: ' + (s.cam_error || 'підключення…'); cls = 'bad'; }
+  else if (s.state === 'idle') txt = c.zones.length ? 'Охорону вимкнено' : 'Намалюйте зону на зображенні';
+  else if (s.state === 'countdown') { txt = 'Охорона почнеться через ' + s.left + ' с'; cls = 'wait'; }
+  else if (s.state === 'paused') { txt = 'Пауза, охорона відновиться через ' + s.left + ' с'; cls = 'wait'; }
+  else { txt = 'Охорона увімкнена'; cls = 'armed'; }
+  if (act && !c.topic) { txt += '. Канал ntfy не задано!'; cls = 'bad'; }
+  $('status').textContent = txt; $('status').className = cls;
+  $('meta').textContent = (s.fake ? 'Симуляція. ' : '') + s.fps + ' кадр/с · контраст тіла ' + s.contrast + ' · шум ' + s.noise;
+  $('bArm').textContent = act ? 'Зупинити охорону' : 'Почати охорону';
+  $('bArm').classList.toggle('primary', !act);
+  $('bPause').disabled = !act;
+
+  $('zones').innerHTML = c.zones.map((z, i) =>
+    '<li><span><span class="dot" style="background:' + (z.kind === 'mattress' ? 'var(--blue)' : '#fff') + '"></span>Зона ' + (i + 1) + ': ' +
+    (z.kind === 'mattress' ? 'матрасик' : 'підлога') + ', зараз ' + esc(s.levels[i] ?? 0) + '% тепла</span>' +
+    '<button class="small" data-del="' + i + '">Видалити</button></li>').join('') || '<li class="mute">Зон ще немає</li>';
+  $('log').innerHTML = s.alarms.map(a => '<li>' + esc(a.time) + ' — ' + esc(a.what) + ' (зона ' + esc(a.zone) + ')' +
+    (a.sent === false ? ' — сповіщення НЕ надіслано' : '') + '</li>').join('') || '<li>Поки порожньо</li>';
+  fillForm(c);
+  draw();
+}
+$('zones').addEventListener('click', e => {
+  const i = e.target.dataset.del; if (i === undefined) return;
+  const zones = st.cfg.zones.slice(); zones.splice(+i, 1); save({zones});
+});
+
+// ---------- малювання зон ----------
+function draw() {
+  const r = ov.getBoundingClientRect(), d = window.devicePixelRatio || 1;
+  ov.width = r.width * d; ov.height = r.height * d; ctx.setTransform(d, 0, 0, d, 0, 0);
+  if (!st) return;
+  const zs = st.cfg.zones.slice(); if (dragRect) zs.push(Object.assign({kind: drawKind}, dragRect));
+  zs.forEach((z, i) => {
+    const mat = z.kind === 'mattress', lv = st.levels[i] ?? 0;
+    const bad = mat ? lv < st.cfg.mattress_min : lv >= st.cfg.sens;
+    ctx.lineWidth = 3; ctx.strokeStyle = bad && z !== dragRect ? '#ff4d4d' : mat ? '#50c8ff' : '#fff';
+    ctx.strokeRect(z.x * r.width, z.y * r.height, z.w * r.width, z.h * r.height);
+    if (i < st.cfg.zones.length) {
+      ctx.fillStyle = ctx.strokeStyle; ctx.font = '600 14px system-ui,sans-serif';
+      ctx.fillText((i + 1) + ': ' + lv + '%', z.x * r.width + 5, z.y * r.height + 17);
+    }
+  });
+}
+const pos = e => { const r = ov.getBoundingClientRect(); return {x: Math.min(1, Math.max(0, (e.clientX - r.left) / r.width)), y: Math.min(1, Math.max(0, (e.clientY - r.top) / r.height))}; };
+ov.addEventListener('pointerdown', e => { if (!drawKind) return; ov.setPointerCapture(e.pointerId); dragStart = pos(e); });
+ov.addEventListener('pointermove', e => {
+  if (!dragStart) return; const p = pos(e);
+  dragRect = {x: Math.min(p.x, dragStart.x), y: Math.min(p.y, dragStart.y), w: Math.abs(p.x - dragStart.x), h: Math.abs(p.y - dragStart.y)}; draw();
+});
+ov.addEventListener('pointerup', () => {
+  if (!dragStart) return;
+  if (dragRect && dragRect.w > 0.03 && dragRect.h > 0.03) save({zones: st.cfg.zones.concat([Object.assign({kind: drawKind}, dragRect)])});
+  dragStart = dragRect = null; setKind(null);
+});
+function setKind(k) {
+  drawKind = k;
+  $('bFloor').classList.toggle('on', k === 'floor'); $('bMat').classList.toggle('on', k === 'mattress');
+  if (k) $('status').textContent = 'Проведіть пальцем по зображенню, щоб намалювати зону';
+}
+$('bFloor').addEventListener('click', () => setKind(drawKind === 'floor' ? null : 'floor'));
+$('bMat').addEventListener('click', () => setKind(drawKind === 'mattress' ? null : 'mattress'));
+
+// ---------- кнопки ----------
+$('bArm').addEventListener('click', () => {
+  if (st.state === 'idle' && !st.cfg.zones.length) { $('status').textContent = 'Спершу намалюйте хоча б одну зону'; return; }
+  api(st.state === 'idle' ? '/api/arm' : '/api/disarm', {}).then(apply);
+});
+$('bPause').addEventListener('click', () => api('/api/pause', {sec: 120}).then(apply));
+$('bGen').addEventListener('click', () => {
+  const a = 'abcdefghijkmnpqrstuvwxyz23456789', r = new Uint32Array(12); crypto.getRandomValues(r);
+  save({topic: 'matras-' + Array.from(r, v => a[v % a.length]).join('')});
+});
+$('bTest').addEventListener('click', () => api('/api/test', {}).then(s => { apply(s); $('status').textContent = 'Тестове сповіщення надіслано, перевірте телефон'; }));
+
+// ---------- оновлення ----------
+const poll = () => api('/api/state').then(s => { if (!dragStart) apply(s); }).catch(() => { $('status').textContent = 'Немає зв\'язку з Raspberry Pi'; $('status').className = 'bad'; });
+let loading = false;
+const refreshImg = () => { if (loading) return; loading = true; const n = new Image(); n.onload = () => { img.src = n.src; loading = false; }; n.onerror = () => loading = false; n.src = '/frame.jpg?t=' + Date.now(); };
+poll(); refreshImg();
+setInterval(poll, 1000); setInterval(refreshImg, 300);
+window.addEventListener('resize', draw);
+}
+</script>
+</body>
+</html>
