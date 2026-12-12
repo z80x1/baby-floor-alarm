@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<meta name="theme-color" content="#101820">
+<meta name="theme-color" content="#000000">
 <title>Сторож матрасика</title>
 <style>
 :root{--bg:#101820;--panel:#1a2530;--ink:#e8eef3;--mute:#93a4b3;--acc:#ffb547;--bad:#ff4d4d;--ok:#4cd08a}
@@ -17,6 +17,9 @@ h1{font-size:22px;margin:4px 0 10px}
 #status{margin:10px 0;padding:10px 12px;border-radius:8px;background:var(--panel);font-weight:600}
 #status.armed{background:#14361f;color:var(--ok)}
 #status.wait{background:#3a2c10;color:var(--acc)}
+#status.bad{background:#4a1515;color:#ffb3b3}
+#light{margin:-4px 0 10px;font-size:14px;color:var(--mute)}
+#light.low{color:var(--acc)}
 .row{display:flex;flex-wrap:wrap;gap:8px;margin:8px 0}
 button{flex:1 1 140px;min-height:48px;border:0;border-radius:8px;background:#2c3c4c;color:var(--ink);font:inherit;font-weight:600;padding:8px 12px}
 button.primary{background:var(--acc);color:#1b1300}
@@ -29,12 +32,12 @@ label{display:block;margin:8px 0}
 input[type=range]{width:100%;height:32px}
 input[type=text]{width:100%;font:inherit;font-size:16px;padding:10px;border-radius:8px;border:1px solid #2c3c4c;background:#0b1117;color:var(--ink)}
 small,.mute{color:var(--mute)}
-#alarm{position:fixed;inset:0;background:var(--bad);color:#fff;display:none;flex-direction:column;align-items:center;justify-content:center;gap:24px;text-align:center;z-index:9;padding:20px}
-#alarm.show{display:flex;animation:blink .6s steps(2) infinite}
-#alarm h2{font-size:34px;margin:0}
-#alarm button{flex:none;width:min(90vw,360px);min-height:72px;font-size:22px;background:#fff;color:#900}
-@keyframes blink{50%{background:#900}}
-@media (prefers-reduced-motion:reduce){#alarm.show{animation:none}}
+#log{margin:6px 0 0;padding-left:20px;color:var(--mute);font-size:14px}
+/* нічний екран: чорний, майже не світить */
+#night{position:fixed;inset:0;background:#000;color:#3a3a3a;display:none;flex-direction:column;align-items:center;justify-content:center;gap:8px;z-index:9;text-align:center;padding:20px;font-size:14px}
+#night.show{display:flex}
+#night b{font-size:18px;font-weight:600}
+#night.alarm b{color:#7a2020}
 </style>
 </head>
 <body>
@@ -48,6 +51,7 @@ small,.mute{color:var(--mute)}
   </div>
 
   <div id="status">Камера вимкнена</div>
+  <div id="light"></div>
 
   <div class="row">
     <button id="bCam" class="primary">Увімкнути камеру</button>
@@ -61,6 +65,18 @@ small,.mute{color:var(--mute)}
     <button id="bArm" class="primary" disabled>Почати охорону</button>
     <button id="bPause" disabled>Пауза 2 хв</button>
   </div>
+  <div class="row">
+    <button id="bNight">Нічний екран</button>
+  </div>
+
+  <fieldset>
+    <legend>Сповіщення на ваш телефон</legend>
+    <small>Тривога надходить лише на ваш телефон, біля дитини нічого не звучить. Встановіть безкоштовний застосунок <b>ntfy</b> і підпишіться на ту саму назву каналу. Назва працює як пароль, тож нехай вона буде довгою і випадковою.</small>
+    <label>Назва каналу ntfy
+      <input type="text" id="topic" autocomplete="off" spellcheck="false" placeholder="напр. matras-7f3k9q2x"></label>
+    <label><input type="checkbox" id="photo"> Додавати фото до сповіщення</label>
+    <div class="row"><button id="bGen">Згенерувати назву</button><button id="bNtfy">Надіслати тест</button></div>
+  </fieldset>
 
   <fieldset>
     <legend>Налаштування</legend>
@@ -70,37 +86,33 @@ small,.mute{color:var(--mute)}
       <input type="range" id="delay" min="0.5" max="5" step="0.5"></label>
     <label>Відлік перед стартом охорони: <b id="vArmDelay"></b> с
       <input type="range" id="armDelay" min="0" max="60" step="5"></label>
-    <div class="row"><button id="bTest">Перевірити сирену</button></div>
+    <label><input type="checkbox" id="autoNight"> Вмикати нічний екран разом з охороною</label>
   </fieldset>
 
   <fieldset>
-    <legend>Сповіщення на інший телефон (необов'язково)</legend>
-    <small>Встановіть на свій телефон безкоштовний застосунок <b>ntfy</b> і підпишіться на ту саму назву каналу. Назва працює як пароль, тож нехай вона буде довгою і випадковою.</small>
-    <label>Назва каналу ntfy
-      <input type="text" id="topic" autocomplete="off" spellcheck="false" placeholder="напр. matras-7f3k9q2x"></label>
-    <label><input type="checkbox" id="photo"> Додавати фото до сповіщення</label>
-    <div class="row"><button id="bGen">Згенерувати назву</button><button id="bNtfy">Надіслати тест</button></div>
+    <legend>Журнал тривог</legend>
+    <ol id="log"><li>Поки порожньо</li></ol>
   </fieldset>
 
-  <p class="mute"><small>Як користуватись: поставте телефон вище і збоку так, щоб у кадрі були матрасик і підлога навколо. Намалюйте пальцем одну або кілька зон на <b>підлозі поруч</b> з матрасиком (не на самому матрасику). Коли в зоні з'являється рух, лунає сирена. Потрібне хоча б слабке світло (нічник). Це помічник, а не сертифікований пристрій безпеки.</small></p>
+  <p class="mute"><small>Поставте телефон вище і збоку так, щоб у кадрі були матрасик і підлога навколо. Намалюйте пальцем зони на <b>підлозі поруч</b> з матрасиком. При слабкому світлі сторінка сама підсилює зображення і рахує шум камери, але в повній темряві звичайна камера нічого не бачить: потрібен хоча б тьмяний нічник. Це помічник, а не сертифікований пристрій безпеки.</small></p>
 </main>
 
-<div id="alarm" role="alertdialog" aria-live="assertive">
-  <h2>Дитина скотилася з матрасика!</h2>
-  <div id="alarmSnap"></div>
-  <button id="bStop">Вимкнути тривогу</button>
+<div id="night" role="button" tabindex="0" aria-label="Торкніться, щоб вийти з нічного екрана">
+  <b id="nState">Охорона</b>
+  <span id="nInfo"></span>
+  <span>торкніться, щоб вийти</span>
 </div>
 
 <script>
 {
 const $ = id => document.getElementById(id);
 const vid = $('vid'), ov = $('ov'), octx = ov.getContext('2d');
-const W = 120; // ширина кадру для аналізу
-const work = document.createElement('canvas'); const wctx = work.getContext('2d', {willReadFrequently: true});
+const W = 80;            // ширина кадру для аналізу; менше пікселів = менше шуму
 const STEP_MS = 150;
+const work = document.createElement('canvas'); const wctx = work.getContext('2d', {willReadFrequently: true});
 
 // ---------- налаштування ----------
-const DEF = {zones: [], sens: 12, delay: 1.5, armDelay: 15, topic: '', photo: false, facing: 'environment'};
+const DEF = {zones: [], sens: 12, delay: 1.5, armDelay: 15, topic: '', photo: false, facing: 'environment', autoNight: true};
 let cfg = Object.assign({}, DEF);
 try { Object.assign(cfg, JSON.parse(localStorage.getItem('matrasCfg') || '{}')); } catch (e) {}
 const save = () => { try { localStorage.setItem('matrasCfg', JSON.stringify(cfg)); } catch (e) {} };
@@ -114,96 +126,145 @@ const bindRange = (id, key, fmt) => {
 bindRange('sens', 'sens', v => v + '%');
 bindRange('delay', 'delay', v => v);
 bindRange('armDelay', 'armDelay', v => v);
+const bindCheck = (id, key) => { $(id).checked = cfg[key]; $(id).addEventListener('change', e => { cfg[key] = e.target.checked; save(); }); };
+bindCheck('photo', 'photo'); bindCheck('autoNight', 'autoNight');
 $('topic').value = cfg.topic;
 $('topic').addEventListener('input', e => { cfg.topic = e.target.value.trim(); save(); });
-$('photo').checked = cfg.photo;
-$('photo').addEventListener('change', e => { cfg.photo = e.target.checked; save(); });
 
 // ---------- стан ----------
-let stream = null, H = 90, bg = null, gray = null, loop = null;
-let state = 'off'; // off | idle | countdown | armed | paused | alarm
-let untilTs = 0, hits = [], drawing = false, dragStart = null, dragRect = null, lastNtfy = 0;
-let zoneLevels = [];
+let stream = null, H = 60, n = 0;
+let cur = null, mean = null, vari = null; // згладжений кадр, фон, шум фону
+let state = 'off'; // off | idle | countdown | armed | paused
+let untilTs = 0, hits = [], drawing = false, dragStart = null, dragRect = null;
+let zoneLevels = [], rawLight = 0, gain = 1, alarms = [];
 
 const setStatus = (txt, cls) => { const s = $('status'); s.textContent = txt; s.className = cls || ''; };
 
 // ---------- камера ----------
+async function tuneCamera(track) {
+  // Просимо камеру витягнути максимум світла (працює не на всіх телефонах)
+  try {
+    const c = track.getCapabilities ? track.getCapabilities() : {};
+    const adv = {};
+    if (c.exposureMode && c.exposureMode.includes('continuous')) adv.exposureMode = 'continuous';
+    if (c.exposureCompensation) adv.exposureCompensation = c.exposureCompensation.max;
+    if (c.torch) adv.torch = false;
+    if (Object.keys(adv).length) await track.applyConstraints({advanced: [adv]});
+  } catch (e) {}
+}
+
 async function startCam() {
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    setStatus('Браузер не дає доступу до камери. Відкрийте сторінку через https:// (див. інструкцію).'); return;
+    setStatus('Браузер не дає доступу до камери. Відкрийте сторінку через https://', 'bad'); return;
   }
   if (stream) stream.getTracks().forEach(t => t.stop());
   try {
-    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: cfg.facing, width: {ideal: 640}, height: {ideal: 480}}, audio: false});
+    // низька частота кадрів дає камері довшу витримку = світліше в темряві
+    stream = await navigator.mediaDevices.getUserMedia({video: {facingMode: cfg.facing, width: {ideal: 640}, height: {ideal: 480}, frameRate: {ideal: 10, max: 15}}, audio: false});
   } catch (e) {
-    setStatus('Немає доступу до камери: ' + e.name + '. Дозвольте камеру в налаштуваннях браузера.'); return;
+    setStatus('Немає доступу до камери: ' + e.name + '. Дозвольте камеру в налаштуваннях браузера.', 'bad'); return;
   }
+  await tuneCamera(stream.getVideoTracks()[0]);
   vid.srcObject = stream;
   await vid.play().catch(() => {});
   await new Promise(r => { if (vid.videoWidth) r(); else vid.onloadedmetadata = r; });
-  H = Math.round(W * vid.videoHeight / vid.videoWidth) || 90;
-  work.width = W; work.height = H;
+  H = Math.round(W * vid.videoHeight / vid.videoWidth) || 60;
+  work.width = W; work.height = H; n = W * H;
+  cur = mean = vari = null;
   $('stage').style.aspectRatio = vid.videoWidth + '/' + vid.videoHeight;
-  bg = null; $('hint').style.display = 'none';
+  $('hint').style.display = 'none';
   ['bFlip', 'bDraw', 'bClear', 'bArm'].forEach(id => $(id).disabled = false);
   $('bCam').textContent = 'Перезапустити камеру'; $('bCam').classList.remove('primary');
   if (state === 'off') state = 'idle';
-  refreshStatus();
-  unlockAudio(); keepAwake();
-  if (!loop) loop = setInterval(tick, STEP_MS);
+  refreshStatus(); keepAwake();
+  if (!window.__loop) window.__loop = setInterval(tick, STEP_MS);
 }
 
 // ---------- аналіз кадру ----------
-function tick() {
-  if (!stream || !vid.videoWidth) return;
-  wctx.drawImage(vid, 0, 0, W, H);
-  const d = wctx.getImageData(0, 0, W, H).data, n = W * H;
-  if (!gray || gray.length !== n) { gray = new Float32Array(n); bg = null; }
-  for (let i = 0, j = 0; i < n; i++, j += 4) gray[i] = d[j] * .3 + d[j + 1] * .59 + d[j + 2] * .11;
-  if (!bg) { bg = Float32Array.from(gray); draw(); return; }
+function resetBg() { mean = Float32Array.from(cur); vari = new Float32Array(n).fill(25); hits = []; }
 
-  // загальна зміна (світло ввімкнули, камеру зсунули) — переучуємо фон
-  let changedAll = 0;
-  for (let i = 0; i < n; i++) if (Math.abs(gray[i] - bg[i]) > 28) changedAll++;
-  if (changedAll / n > 0.55) { bg.set(gray); hits = []; draw(); return; }
+function tick() {
+  if (!stream || !vid.videoWidth || !n) return;
+  wctx.drawImage(vid, 0, 0, W, H);
+  const d = wctx.getImageData(0, 0, W, H).data;
+
+  // яскравість кадру і автопідсилення (до ×12), щоб у темряві різниця не тонула
+  let sum = 0;
+  const g = new Float32Array(n);
+  for (let i = 0, j = 0; i < n; i++, j += 4) { g[i] = d[j] * .3 + d[j + 1] * .59 + d[j + 2] * .11; sum += g[i]; }
+  rawLight = sum / n;
+  const target = Math.min(12, Math.max(1, 90 / Math.max(rawLight, 1)));
+  gain += (target - gain) * 0.05; // плавно, щоб не смикалось
+  for (let i = 0; i < n; i++) g[i] *= gain;
+
+  // часове згладжування: зменшує зернистість нічного зображення
+  if (!cur) { cur = g; resetBg(); draw(); return; }
+  for (let i = 0; i < n; i++) cur[i] += (g[i] - cur[i]) * 0.5;
+
+  // поріг для кожного пікселя = 3.5 × його власний шум (але не менше 10)
+  const changed = new Uint8Array(n); let changedAll = 0;
+  for (let i = 0; i < n; i++) {
+    const t = Math.max(10, 3.5 * Math.sqrt(vari[i]));
+    if (Math.abs(cur[i] - mean[i]) > t) { changed[i] = 1; changedAll++; }
+  }
+  // увімкнули/вимкнули світло — переучуємо фон, тривоги немає
+  if (changedAll / n > 0.55) { resetBg(); draw(); updateLight(); return; }
 
   zoneLevels = cfg.zones.map(z => {
     const x0 = Math.floor(z.x * W), y0 = Math.floor(z.y * H), x1 = Math.ceil((z.x + z.w) * W), y1 = Math.ceil((z.y + z.h) * H);
     let c = 0, t = 0;
-    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { const i = y * W + x; t++; if (Math.abs(gray[i] - bg[i]) > 28) c++; }
+    for (let y = y0; y < y1; y++) for (let x = x0; x < x1; x++) { t++; c += changed[y * W + x]; }
     return t ? c / t : 0;
   });
 
-  // повільне оновлення фону (змінені пікселі — ще повільніше)
+  // фон і шум оновлюються повільно; там, де щось змінилось, ще повільніше
   for (let i = 0; i < n; i++) {
-    const diff = gray[i] - bg[i];
-    bg[i] += diff * (Math.abs(diff) > 28 ? 0.004 : 0.04);
+    const diff = cur[i] - mean[i], a = changed[i] ? 0.004 : 0.04;
+    mean[i] += diff * a;
+    if (!changed[i]) vari[i] += (diff * diff - vari[i]) * 0.02;
   }
 
   const now = Date.now();
-  if ((state === 'countdown' || state === 'paused') && now >= untilTs) { state = 'armed'; hits = []; bg.set(gray); }
+  if ((state === 'countdown' || state === 'paused') && now >= untilTs) { state = 'armed'; resetBg(); }
   if (state === 'armed') {
     const over = zoneLevels.some(l => l * 100 >= cfg.sens);
     hits.push(over); const need = Math.max(1, Math.round(cfg.delay * 1000 / STEP_MS));
     if (hits.length > need) hits.shift();
     if (hits.length === need && hits.filter(Boolean).length >= Math.ceil(need * 0.7)) triggerAlarm();
   }
-  refreshStatus();
+  refreshStatus(); updateLight();
   draw();
+}
+
+function updateLight() {
+  const el = $('light');
+  if (!stream) { el.textContent = ''; return; }
+  // підсвічене прев'ю, щоб у темряві було видно, де малювати зони
+  vid.style.filter = gain > 1.5 ? 'brightness(' + Math.min(gain, 10).toFixed(1) + ') contrast(1.3)' : '';
+  const low = rawLight < 6;
+  el.className = low ? 'low' : '';
+  el.textContent = 'Світло в кадрі: ' + Math.round(rawLight) + ' з 255, підсилення ×' + gain.toFixed(1) +
+    (low ? '. Дуже темно: увімкніть тьмяний нічник, спрямований на підлогу.' : '');
 }
 
 function refreshStatus() {
   const left = Math.ceil((untilTs - Date.now()) / 1000);
-  if (state === 'off') setStatus('Камера вимкнена');
-  else if (state === 'idle') setStatus(cfg.zones.length ? 'Готово. Натисніть «Почати охорону».' : 'Намалюйте зону на підлозі біля матрасика.');
-  else if (state === 'countdown') setStatus('Охорона почнеться через ' + left + ' с. Вийдіть з кадру.', 'wait');
-  else if (state === 'paused') setStatus('Пауза, охорона відновиться через ' + left + ' с', 'wait');
-  else if (state === 'armed') setStatus('Охорона увімкнена', 'armed');
-  else if (state === 'alarm') setStatus('ТРИВОГА!', 'wait');
+  let txt = '', cls = '';
+  if (state === 'off') txt = 'Камера вимкнена';
+  else if (state === 'idle') txt = cfg.zones.length ? 'Готово. Натисніть «Почати охорону».' : 'Намалюйте зону на підлозі біля матрасика.';
+  else if (state === 'countdown') { txt = 'Охорона почнеться через ' + left + ' с. Вийдіть з кадру.'; cls = 'wait'; }
+  else if (state === 'paused') { txt = 'Пауза, охорона відновиться через ' + left + ' с'; cls = 'wait'; }
+  else if (state === 'armed') { txt = 'Охорона увімкнена'; cls = 'armed'; }
+  if (state !== 'off' && state !== 'idle' && !cfg.topic) { txt += '. Увага: канал ntfy не задано, сповіщення не прийдуть!'; cls = 'bad'; }
+  setStatus(txt, cls);
+  $('nState').textContent = state === 'armed' ? 'Охорона' : state === 'paused' ? 'Пауза ' + left + ' с' : state === 'countdown' ? 'Старт через ' + left + ' с' : 'Не охороняє';
+  $('nInfo').textContent = alarms.length ? 'Остання тривога: ' + alarms[0] : '';
+  $('night').classList.toggle('alarm', alarms.length > 0 && state === 'paused');
 }
 
 // ---------- малювання ----------
 function draw() {
+  if ($('night').classList.contains('show')) return;
   const r = ov.getBoundingClientRect(), dpr = window.devicePixelRatio || 1;
   if (ov.width !== Math.round(r.width * dpr)) { ov.width = Math.round(r.width * dpr); ov.height = Math.round(r.height * dpr); }
   octx.setTransform(dpr, 0, 0, dpr, 0, 0);
@@ -239,26 +300,6 @@ function setDrawing(on) {
   $('bDraw').textContent = on ? 'Проведіть пальцем по відео…' : 'Намалювати зону';
 }
 
-// ---------- звук ----------
-let ac = null, siren = null;
-function unlockAudio() {
-  try { if (!ac) ac = new (window.AudioContext || window.webkitAudioContext)(); if (ac.state === 'suspended') ac.resume(); } catch (e) {}
-}
-function startSiren() {
-  unlockAudio(); if (!ac || siren) return;
-  const o = ac.createOscillator(), g = ac.createGain();
-  o.type = 'square'; g.gain.value = 0.9; o.connect(g); g.connect(ac.destination); o.start();
-  let up = true;
-  const sweep = () => { const t = ac.currentTime; o.frequency.cancelScheduledValues(t); o.frequency.setValueAtTime(up ? 650 : 1300, t); o.frequency.linearRampToValueAtTime(up ? 1300 : 650, t + .45); up = !up; };
-  sweep(); const iv = setInterval(sweep, 450);
-  siren = {o, iv};
-  if (navigator.vibrate) navigator.vibrate([600, 200, 600, 200, 600, 200, 600, 200, 600]);
-}
-function stopSiren() {
-  if (siren) { clearInterval(siren.iv); try { siren.o.stop(); } catch (e) {} siren = null; }
-  if (navigator.vibrate) navigator.vibrate(0);
-}
-
 // ---------- екран не гасне ----------
 let wl = null;
 async function keepAwake() {
@@ -266,38 +307,46 @@ async function keepAwake() {
 }
 document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') keepAwake(); });
 
+// ---------- нічний екран ----------
+function setNight(on) { $('night').classList.toggle('show', on); refreshStatus(); if (!on) draw(); }
+$('bNight').addEventListener('click', () => { keepAwake(); setNight(true); });
+$('night').addEventListener('click', () => setNight(false));
+$('night').addEventListener('keydown', e => { if (e.key === 'Enter' || e.key === ' ' || e.key === 'Escape') setNight(false); });
+
 // ---------- ntfy ----------
 function snapshotBlob() {
   return new Promise(res => {
     const c = document.createElement('canvas'); c.width = 480; c.height = Math.round(480 * vid.videoHeight / vid.videoWidth) || 360;
-    c.getContext('2d').drawImage(vid, 0, 0, c.width, c.height); c.toBlob(res, 'image/jpeg', 0.7);
+    const x = c.getContext('2d');
+    if (gain > 1.5) x.filter = 'brightness(' + Math.min(gain, 6).toFixed(1) + ')'; // щоб на фото в темряві щось було видно
+    x.drawImage(vid, 0, 0, c.width, c.height); c.toBlob(res, 'image/jpeg', 0.7);
   });
 }
 async function sendNtfy(msg, withPhoto) {
   if (!cfg.topic) return false;
   const base = 'https://ntfy.sh/' + encodeURIComponent(cfg.topic) + '?title=' + encodeURIComponent('Сторож матрасика') + '&priority=urgent&tags=rotating_light';
   try {
+    let r;
     if (withPhoto) {
       const b = await snapshotBlob();
-      await fetch(base + '&message=' + encodeURIComponent(msg) + '&filename=photo.jpg', {method: 'PUT', body: b});
+      r = await fetch(base + '&message=' + encodeURIComponent(msg) + '&filename=photo.jpg', {method: 'PUT', body: b});
     } else {
-      await fetch(base, {method: 'POST', body: msg});
+      r = await fetch(base, {method: 'POST', body: msg});
     }
-    return true;
+    return r.ok;
   } catch (e) { return false; }
 }
 
-// ---------- тривога ----------
-function triggerAlarm() {
-  state = 'alarm'; hits = [];
-  $('alarm').classList.add('show'); startSiren(); refreshStatus();
-  if (Date.now() - lastNtfy > 60000) { lastNtfy = Date.now(); sendNtfy('Дитина скотилася з матрасика! ' + new Date().toLocaleTimeString('uk-UA'), cfg.photo); }
+// ---------- тривога: тихо біля дитини, сповіщення на телефон батьків ----------
+async function triggerAlarm() {
+  const t = new Date().toLocaleTimeString('uk-UA', {hour: '2-digit', minute: '2-digit'});
+  state = 'paused'; untilTs = Date.now() + 120000; hits = []; // 2 хв, щоб підійти і покласти дитину назад
+  const ok = await sendNtfy('Дитина скотилася з матрасика! ' + t, cfg.photo);
+  alarms.unshift(t + (ok ? '' : ' (сповіщення не надіслано!)'));
+  $('log').innerHTML = '';
+  alarms.slice(0, 20).forEach(a => { const li = document.createElement('li'); li.textContent = a; $('log').appendChild(li); });
+  refreshStatus();
 }
-$('bStop').addEventListener('click', () => {
-  stopSiren(); $('alarm').classList.remove('show');
-  state = 'paused'; untilTs = Date.now() + 60000; refreshStatus(); // хвилина, щоб покласти дитину назад
-  setArmBtn();
-});
 
 // ---------- кнопки ----------
 function setArmBtn() {
@@ -311,25 +360,25 @@ $('bFlip').addEventListener('click', () => { cfg.facing = cfg.facing === 'enviro
 $('bDraw').addEventListener('click', () => setDrawing(!drawing));
 $('bClear').addEventListener('click', () => { cfg.zones = []; zoneLevels = []; save(); refreshStatus(); draw(); });
 $('bArm').addEventListener('click', () => {
-  unlockAudio(); keepAwake();
+  keepAwake();
   if (state === 'armed' || state === 'countdown' || state === 'paused') { state = 'idle'; }
   else {
-    if (!cfg.zones.length) { setStatus('Спершу намалюйте хоча б одну зону.'); return; }
+    if (!cfg.zones.length) { setStatus('Спершу намалюйте хоча б одну зону.', 'bad'); return; }
     state = 'countdown'; untilTs = Date.now() + cfg.armDelay * 1000; hits = [];
+    if (cfg.autoNight) setNight(true);
   }
   setArmBtn(); refreshStatus();
 });
 $('bPause').addEventListener('click', () => { state = 'paused'; untilTs = Date.now() + 120000; hits = []; refreshStatus(); });
-$('bTest').addEventListener('click', () => { startSiren(); setTimeout(stopSiren, 2000); });
 $('bGen').addEventListener('click', () => {
   const a = 'abcdefghijkmnpqrstuvwxyz23456789'; let s = 'matras-';
   const r = new Uint32Array(12); crypto.getRandomValues(r); r.forEach(v => s += a[v % a.length]);
-  cfg.topic = s; $('topic').value = s; save();
+  cfg.topic = s; $('topic').value = s; save(); refreshStatus();
 });
 $('bNtfy').addEventListener('click', async () => {
-  if (!cfg.topic) { setStatus('Введіть або згенеруйте назву каналу ntfy.'); return; }
+  if (!cfg.topic) { setStatus('Введіть або згенеруйте назву каналу ntfy.', 'bad'); return; }
   const ok = await sendNtfy('Тест: сповіщення працюють', cfg.photo && !!stream);
-  setStatus(ok ? 'Тестове сповіщення надіслано, перевірте свій телефон.' : 'Не вдалося надіслати. Перевірте інтернет.');
+  setStatus(ok ? 'Тестове сповіщення надіслано, перевірте свій телефон.' : 'Не вдалося надіслати. Перевірте інтернет.', ok ? '' : 'bad');
 });
 window.addEventListener('resize', draw);
 refreshStatus();
